@@ -1,0 +1,77 @@
+services:
+  db:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_DB: phetonex
+      POSTGRES_USER: phetonex
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in .env}
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+      - ./backend/schema.sql:/docker-entrypoint-initdb.d/001-schema.sql:ro
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U phetonex -d phetonex"]
+      interval: 5s
+      timeout: 3s
+      retries: 15
+    restart: unless-stopped
+
+  azurite:
+    image: mcr.microsoft.com/azure-storage/azurite:3.35.0
+    command: >
+      azurite-blob --blobHost 0.0.0.0 --blobPort 10000
+      --location /data --debug /data/debug.log --skipApiVersionCheck
+    volumes:
+      - blobdata:/data
+    healthcheck:
+      test:
+        - CMD
+        - node
+        - -e
+        - "require('http').get('http://127.0.0.1:10000/', r => process.exit(r.statusCode ? 0 : 1)).on('error', () => process.exit(1))"
+      interval: 5s
+      timeout: 3s
+      retries: 15
+    restart: unless-stopped
+
+  api:
+    build:
+      context: ./backend
+    environment:
+      NODE_ENV: production
+      PORT: 4000
+      PGHOST: db
+      PGPORT: 5432
+      PGDATABASE: phetonex
+      PGUSER: phetonex
+      PGPASSWORD: ${POSTGRES_PASSWORD}
+      AZURE_STORAGE_CONNECTION_STRING: ${AZURE_STORAGE_CONNECTION_STRING:?Set AZURE_STORAGE_CONNECTION_STRING in .env}
+      AZURE_CONTAINER: plant-images
+      PQ_PUBLIC_KEY: ${PQ_PUBLIC_KEY-}
+      PQ_SECRET_KEY: ${PQ_SECRET_KEY-}
+      FIREBASE_SERVICE_ACCOUNT_FILE: /run/secrets/firebase.json
+    volumes:
+      - ./secrets/firebase.json:/run/secrets/firebase.json:ro
+    depends_on:
+      db:
+        condition: service_healthy
+      azurite:
+        condition: service_healthy
+    restart: unless-stopped
+
+  web:
+    build:
+      context: ./frontend
+      args:
+        VITE_FB_API_KEY: ${VITE_FB_API_KEY:?Set VITE_FB_API_KEY in .env}
+        VITE_FB_AUTH_DOMAIN: ${VITE_FB_AUTH_DOMAIN:?Set VITE_FB_AUTH_DOMAIN in .env}
+        VITE_FB_PROJECT_ID: ${VITE_FB_PROJECT_ID:?Set VITE_FB_PROJECT_ID in .env}
+        VITE_FB_APP_ID: ${VITE_FB_APP_ID:?Set VITE_FB_APP_ID in .env}
+    depends_on:
+      - api
+    ports:
+      - "8080:80"
+    restart: unless-stopped
+
+volumes:
+  pgdata:
+  blobdata:
